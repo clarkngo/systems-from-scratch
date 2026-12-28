@@ -4,7 +4,9 @@ Interactive process mimics that build a system up from basic parts, one layer pe
 
 Live site: https://clarkngo.github.io/systems-from-scratch/
 
-Real plants are drawn as plants. Computing systems are drawn as plants too: requests flow through pipes, queues are tanks, workers are pumps, a rate limiter is a bucket of tokens. The same handful of parts (source, pump, tank, valve, controller, instrument, drain, feedback loop) turns up in every system, and the [parts glossary](parts.html) links each part to every system that uses it.
+Real plants are drawn as plants. Computing systems are drawn as plants too: requests flow through pipes, queues are tanks, workers are pumps, a rate limiter is a bucket of tokens. Why water? Requests are invisible, and a page of metrics hides how they relate. Drawn as a plant, a queue is a tank level, throughput is flow, a bottleneck is a choked vessel and overload is spill into a drain. Intuitions people already have about plumbing carry straight over: a pump has a top rate, a full tank overflows, a valve can shut a line. Those map onto capacity, Little's law, rate limiting and circuit breakers.
+
+The same handful of parts (source, pump, tank, valve, controller, instrument, drain, feedback loop) turns up in every system, and the [parts glossary](parts.html) links each part to every system that uses it.
 
 ## Systems
 
