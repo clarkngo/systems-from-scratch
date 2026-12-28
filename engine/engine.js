@@ -127,6 +127,7 @@ function mount(cfg){
       <section class="card scene-panel" aria-label="Process mimic">
         <div class="scroll"><svg class="scene" id="scene" viewBox="0 0 ${cfg.viewBox[0]} ${cfg.viewBox[1]}" role="img" aria-label="${esc(cfg.sceneLabel||cfg.title)}"></svg></div>
         <p class="swipe">Swipe sideways to see the whole plant.</p>
+        <div class="legend" id="legend" aria-label="Pipe colours"></div>
         <div class="status" id="status"></div>
         <div class="trends" id="trends" aria-label="Trends over the last minutes"></div></section></section>
     <section class="ops">
@@ -165,8 +166,10 @@ function mount(cfg){
     $$('[data-step]',svg).forEach(el=>{ const s=+el.dataset.step, u=+(el.dataset.until||99); el.classList.toggle('hid',E.step<s||E.step>u); });
     $$('[data-step]',$('main')).forEach(el=>{ if(svg.contains(el)) return; const s=+el.dataset.step,u=+(el.dataset.until||99); el.classList.toggle('hidctl',E.step<s||E.step>u); });
     $$('[data-step]',svg).forEach(el=>el.classList.toggle('fresh',+el.dataset.step===E.step&&E.step>1));
-    renderRail(); renderStepCard(); requestAnimationFrame(focusNew);
+    renderRail(); renderStepCard(); renderLegend(); requestAnimationFrame(focusNew);
   }
+  function renderLegend(){ const L=(cfg.legend||[]).filter(x=>E.step>=(x.step||1));
+    $('#legend').innerHTML=L.map(x=>`<span><i class="${x.dash?'dash':''}${x.thin?' thin':''}" style="--c:${x.c}"></i>${x.t}</span>`).join(''); $('#legend').style.display=L.length?'':'none'; }
   /* on a narrow screen, scroll the drawing to the parts this step adds */
   function focusNew(){
     const sc=$('.scroll'); if(sc.scrollWidth<=sc.clientWidth+4) return;
@@ -177,11 +180,14 @@ function mount(cfg){
   }
   function renderRail(){
     const p=Progress.get(cfg.id);
-    $('#rail').innerHTML=cfg.steps.map((s,i)=>`<li><button data-i="${i+1}" ${i+1>p.unlocked?'disabled':''} class="${p.done.includes(i+1)?'done':''}" ${i+1===E.step?'aria-current="step"':''} title="${esc(s.title)}">${i+1}</button></li>`).join('');
-    $$('#rail button').forEach(b=>b.onclick=()=>goto(+b.dataset.i));
-    $('#rtitle').textContent=cfg.steps[E.step-1].title;
+    $('#rail').innerHTML=cfg.steps.map((s,i)=>{ const n=i+1, locked=n>p.unlocked;
+      return `<li><button data-i="${n}" class="${p.done.includes(n)?'done':''}${locked?' locked':''}" ${locked?'aria-disabled="true"':''} ${n===E.step?'aria-current="step"':''} title="${esc(`Step ${n}: ${s.title}${locked?' (locked)':''}`)}" aria-label="${esc(`Step ${n}: ${s.title}${locked?', locked':p.done.includes(n)?', checked':''}`)}">${p.done.includes(n)&&n!==E.step?'✓':n}</button></li>`; }).join('');
+    $$('#rail button').forEach(b=>b.onclick=()=>{ const n=+b.dataset.i; if(n>p.unlocked){ railMsg(`Step ${n}, \u201c${cfg.steps[n-1].title}\u201d, unlocks when you answer step ${p.unlocked}\u2019s check question.`); return; } goto(n); });
+    const nx=cfg.steps[E.step];
+    $('#rtitle').innerHTML=`${esc(cfg.steps[E.step-1].title)}${nx?`<span class="rnext">Next: ${esc(nx.title)}${E.step+1>p.unlocked?' · locked':''}</span>`:''}`;
     $('#skip').style.display=p.unlocked>=N?'none':'';
   }
+  function railMsg(m){ let el=$('#railmsg'); if(!el){ el=document.createElement('p'); el.id='railmsg'; el.className='railmsg'; el.setAttribute('role','status'); $('.rail').appendChild(el); } el.textContent=m; clearTimeout(el._t); el._t=setTimeout(()=>el.remove(),5000); }
   // controls named by the step move into the step card, next to "Try"; the rest stay in the operator station
   let ctlRows=null;
   function restoreRows(){ ctlRows=ctlRows||[...$('#controls').children]; ctlRows.forEach(r=>$('#controls').appendChild(r)); }
@@ -189,17 +195,29 @@ function mount(cfg){
   function renderStepCard(){
     restoreRows();
     const s=cfg.steps[E.step-1], p=Progress.get(cfg.id), done=p.done.includes(E.step);
-    const c=s.check;
+    const c=s.check, tried=!s.tryDone||done||(p.tried||[]).includes(E.step);
     $('#stepcard').innerHTML=`<h3>Step ${E.step} of ${N} · ${s.title}</h3>
-      <p class="idea">${s.idea}</p><div class="try"><p><b>Try:</b> ${s.try}</p><div class="stepctl" id="stepctl"></div></div>
-      ${c?`<div class="check"><p>${c.q}</p>${c.options.map((o,i)=>`<label><input type="radio" name="chk" value="${i}" ${done&&i===c.answer?'checked':''}> <span>${o}</span></label>`).join('')}<div id="fb"></div></div>`:''}
+      <p class="idea">${s.idea}</p><div class="try${tried&&s.tryDone?' done':''}" id="trybox"><p><b>Try:</b> ${s.try}</p><div class="stepctl" id="stepctl"></div><p class="tbadge">✓ Done. You saw it happen.</p></div>
+      ${c?`<div class="check${tried?'':' gated'}" id="checkbox"><p>${c.q}</p><p class="gate">Do the <b>Try</b> above first; the question opens when the plant shows it. <button class="skip" id="trySkip">Skip and answer now</button></p>${c.options.map((o,i)=>`<label><input type="radio" name="chk" value="${i}" ${done&&i===c.answer?'checked':''} ${tried?'':'disabled'}> <span>${o}</span></label>`).join('')}<div id="fb"></div></div>`:''}
       ${done&&E.step<N?`<button class="btn go next" id="next">Next step →</button>`:''}`;
     if(done&&c) $('#fb').innerHTML=`<div class="fb ok">${c.why}</div>`;
     $$('#stepcard input[name=chk]').forEach(r=>r.onchange=()=>answer(+r.value));
+    $('#trySkip')&&($('#trySkip').onclick=()=>markTried(true));
     $('#next')&&($('#next').onclick=()=>goto(E.step+1));
     const rows=stepRows(); rows.forEach(r=>$('#stepctl').appendChild(r)); $('#stepctl').style.display=rows.length?'':'none';
     const left=ctlRows.filter(r=>r.parentNode===$('#controls')&&!r.classList.contains('hidctl')).length;
     $('#ctlnote').textContent= rows.length ? (left?'This step\u2019s controls are in the step card. The rest are here.':'This step\u2019s controls are in the step card.') : '';
+  }
+  /* "Try" detection: the step's tryDone(S,E) turning true opens the check question (updated in place, so a slider being dragged keeps focus) */
+  function markTried(skipped){
+    const p=Progress.get(cfg.id); p.tried=p.tried||[]; if(!p.tried.includes(E.step)){ p.tried.push(E.step); Progress.set(cfg.id,p); }
+    if(!skipped){ $('#trybox')?.classList.add('done'); E.addLog(`Step ${E.step}: try done.`,'ok'); }
+    $('#checkbox')?.classList.remove('gated'); $$('#stepcard input[name=chk]').forEach(r=>r.disabled=false);
+  }
+  function checkTry(){
+    const s=cfg.steps[E.step-1]; if(!s.tryDone||$('#trybox')?.classList.contains('done')) return;
+    const p=Progress.get(cfg.id); if(p.done.includes(E.step)) return;
+    if(s.tryDone(E.S,E)) markTried(false);
   }
   function answer(i){
     const c=cfg.steps[E.step-1].check;
@@ -249,6 +267,7 @@ function mount(cfg){
   /* render */
   function renderPipes(rdt){
     for(const id in E.P){ const P=E.P[id]; const fl=P.cfg.flow(E.S,E); P.pipe.style.stroke=P.cfg.color(E.S,E);
+      const st=P.cfg.state?P.cfg.state(E.S,E)||'':''; if(P._st!==st){ P.pipe.classList.remove('slow','fail'); st&&P.pipe.classList.add(st); P._st=st; }
       P.flow.style.opacity=fl>0?.85:0; if(fl>0){ P.off-=rdt*E.speed*38*Math.max(.3,Math.min(3,fl)); P.flow.style.strokeDashoffset=P.off; } }
   }
   function renderStatus(){ const [m,c]=cfg.status(E.S,E); const el=$('#status'); if(el.textContent!==m) el.textContent=m; el.className='status '+(c||''); }
@@ -282,7 +301,7 @@ function mount(cfg){
     el.innerHTML=`<div class="tgrid">${h}</div>${marks}<p class="tcap">Last ${WIN/60} minutes. Dashed lines mark events; the faint line is the limit.</p>`;
   }
   function renderExtra(){ if(!cfg.extra) { $('#extra').style.display='none'; return; } const h=cfg.extra(E.S,E); const el=$('#extrabody'); if(el._h!==h){ el.innerHTML=h; el._h=h; } }
-  function tick(force){ renderStatus(); renderTiles(); renderTrends(); renderInsp(); renderExtra(); $('#clock').textContent=clockFmt(E.S.t); }
+  function tick(force){ checkTry(); renderStatus(); renderTiles(); renderTrends(); renderInsp(); renderExtra(); $('#clock').textContent=clockFmt(E.S.t); }
   E.tick=tick;
 
   const simRate=cfg.simRate||1, dtMax=cfg.dtMax||.1;

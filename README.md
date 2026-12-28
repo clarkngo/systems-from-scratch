@@ -67,7 +67,12 @@ python3 -m http.server 8000
    - `tiles(S, E)` returns `[[label, value, ''|'ok'|'warn'|'bad']]`;
    - `extra(S)` (optional) is HTML for the third panel.
 5. Teach it:
-   - `steps`: `[{title, idea, try, check:{q, options, answer, why, hints}, setup(S)}]`;
+   - `steps`: `[{title, idea, try, check:{q, options, answer, why, hints}, setup(S), controls, key, tryDone(S, E)}]`:
+     - `controls`: ids of the inputs to show in the step card, under "Try".
+     - `key`: the readout labels to highlight; the rest fold under "More readouts".
+     - `tryDone`: returns true once the learner has done the "Try". The check question stays closed until then, with a skip link.
+   - `trends`: `[{label, get(S), max, limit, fmt, state, step}]` for the trend strip. Use `E.note(msg, cls)` to log an event and mark it on the trends.
+   - `legend`: `[{c, t, dash, thin, step}]` explains pipe colours. A pipe's `state(S)` can return `'fail'` to draw it as a broken line.
    - `scenarios`: `[{k, title, sub, lesson, start(S, E)}]`. Schedule events with `S.events.push({at, fn})`.
 6. Controls: `controls` is HTML; give a row `data-step="n"` to reveal it at step n. Wire it up in `bind(E)`, and mirror the state back in `sync(E)`.
 7. Register the system in `engine/catalog.js`: add it to `SFS_SYSTEMS`, and add it under every part it uses in `SFS_PARTS`.
