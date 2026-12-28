@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parts glossary · Systems from scratch</title>
+<meta name="description" content="The basic parts every system is built from (sources, pumps, tanks, valves, controllers, instruments, drains, feedback loops) and every system that uses each one.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="engine/engine.css">
+<style>
+.part{padding:16px 18px;scroll-margin-top:70px}
+.part h2{font-size:21px;margin-bottom:4px}
+.part p{margin:6px 0;max-width:760px}
+.part ul{margin:6px 0 0;padding-left:18px;font-size:14px}
+.part:target{border-color:var(--brass);box-shadow:0 0 0 3px color-mix(in srgb,var(--brass) 35%,transparent)}
+.kind{font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+</style>
+</head>
+<body>
+<header class="topnav"><a class="home" href="./">← Systems</a><div class="brand">Parts glossary <small>the same parts, everywhere</small></div></header>
+<main id="list"></main>
+<script src="engine/catalog.js"></script>
+<script>
+const sys=Object.fromEntries(SFS_SYSTEMS.map(s=>[s.id,s]));
+document.getElementById('list').innerHTML=`<section class="card part"><h2>Parts</h2><p>Every system in the library is built from a few basic parts. Each part below links to every system that uses it, and to what it is called there.</p></section>`+
+Object.entries(SFS_PARTS).map(([id,p])=>`<section class="card part" id="${id}"><div class="kind">${p.kind}</div><h2>${p.name}</h2><p>${p.d}</p>
+  <ul>${p.uses.map(([s,as])=>{const S=sys[s];return `<li>${S&&S.href?`<a href="${S.href}">${S.title}</a>`:(S?S.title:s)}: ${as}</li>`}).join('')}</ul></section>`).join('');
+if(location.hash){const el=document.querySelector(location.hash);el&&el.scrollIntoView();}
+</script>
+</body>
+</html>

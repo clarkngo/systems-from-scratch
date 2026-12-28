@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Systems from scratch</title>
+<meta name="description" content="Interactive process mimics that build a system up from basic parts, one layer per step, until the whole thing runs and breaks. Real plants, and computing systems drawn as plants.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="engine/engine.css">
+<style>
+.hero{padding:28px 24px}
+.hero h1{font-size:clamp(28px,4vw,42px);margin-bottom:8px}
+.hero p{max-width:720px;margin:0 0 8px;color:var(--ink-soft)}
+.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.sys{padding:16px 18px;display:flex;flex-direction:column;gap:8px;text-decoration:none;color:inherit}
+a.sys:hover{border-color:var(--accent)}
+.sys .meta{display:flex;gap:8px;flex-wrap:wrap;font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.08em}
+.pill{padding:3px 8px;border-radius:999px;background:var(--panel-2);color:var(--ink-soft)}
+.pill.d-Plant{background:#f3ead6;color:#7a5208}.pill.d-Computing{background:#dceaf4;color:#1d4f75}.pill.d-AI{background:#e8e0f3;color:#5b3d86}
+.pill.prog{background:color-mix(in srgb,var(--ok) 14%,var(--panel));color:#155c3d}
+.sys h2{font-size:21px}.sys p{margin:0;font-size:14px;color:var(--ink-soft)}
+.sys .sc{font-size:12.5px;color:var(--muted)}
+.sys.planned{opacity:.7}
+</style>
+</head>
+<body>
+<header class="topnav"><div class="brand">Systems from scratch <small>process mimics, built one part at a time</small></div><span class="spacer"></span><a class="home" href="parts.html">Parts glossary</a></header>
+<main>
+  <section class="card hero">
+    <h1>Build the system before you break it.</h1>
+    <p>Each system here starts from one basic part. Every step adds a layer, with one idea, one thing to try and one question to check it, until the whole system runs, and then its failure and attack scenarios do.</p>
+    <p>Real plants are drawn as plants. Computing systems are drawn as plants too: requests flow through pipes, queues are tanks, workers are pumps. The same parts turn up again and again; the <a href="parts.html">parts glossary</a> shows where.</p>
+  </section>
+  <section class="card filters" aria-label="Filter by domain"><span class="lbl">Domain</span><div class="seg" id="dom"><button data-d="all" aria-pressed="true">All</button><button data-d="Plant">Plant</button><button data-d="Computing">Computing</button><button data-d="AI">AI</button></div></section>
+  <section class="grid" id="grid"></section>
+</main>
+<script src="engine/catalog.js"></script>
+<script src="engine/engine.js"></script>
+<script>
+const prog=SFS.Progress.all();
+function draw(d){
+  document.getElementById('grid').innerHTML=SFS_SYSTEMS.filter(s=>d==='all'||s.domain===d).map(s=>{
+    const p=prog[s.id], done=p?p.done.length:0;
+    const tag=s.href?'a':'div';
+    return `<${tag} class="card sys${s.href?'':' planned'}"${s.href?` href="${s.href}"`:''}>
+      <div class="meta"><span class="pill d-${s.domain}">${s.domain}</span>${s.steps?`<span class="pill">${s.steps} steps</span>`:''}${s.status?`<span class="pill">${s.status}</span>`:''}${done?`<span class="pill prog">${done}/${s.steps} checked</span>`:''}</div>
+      <h2>${s.title}</h2><p>${s.blurb}</p>${s.scenarios.length?`<p class="sc">Scenarios: ${s.scenarios.join(' · ')}</p>`:''}</${tag}>`;
+  }).join('')||'<p class="note">Nothing in this domain yet.</p>';
+}
+document.querySelectorAll('#dom button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#dom button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));draw(b.dataset.d);});
+draw('all');
+</script>
+</body>
+</html>
