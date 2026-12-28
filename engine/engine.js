@@ -122,16 +122,18 @@ function mount(cfg){
       <button class="btn" id="sound" aria-pressed="false">Effects off</button>
       <button class="btn" id="reset">Reset</button>
       <div class="clock"><span class="lbl">${cfg.clockLabel||'Sim time'}</span><b id="clock">--</b></div></section>
-    <section class="card scene-panel" aria-label="Process mimic">
-      <div class="scroll"><svg class="scene" id="scene" viewBox="0 0 ${cfg.viewBox[0]} ${cfg.viewBox[1]}" role="img" aria-label="${esc(cfg.sceneLabel||cfg.title)}"></svg></div>
-      <p class="swipe">Swipe sideways to see the whole plant.</p>
-      <div class="status" id="status" role="status" aria-live="polite"></div></section>
-    <section class="ops">
+    <section class="stage">
       <div class="card pad stepcard" id="stepcard"></div>
-      <div class="card pad"><h3>Operator station</h3><div id="controls"></div><div id="scenbox"></div></div>
-      <div class="card pad"><h3>Readouts</h3><div class="tiles" id="tiles"></div></div></section>
+      <section class="card scene-panel" aria-label="Process mimic">
+        <div class="scroll"><svg class="scene" id="scene" viewBox="0 0 ${cfg.viewBox[0]} ${cfg.viewBox[1]}" role="img" aria-label="${esc(cfg.sceneLabel||cfg.title)}"></svg></div>
+        <p class="swipe">Swipe sideways to see the whole plant.</p>
+        <div class="status" id="status"></div>
+        <div class="trends" id="trends" aria-label="Trends over the last minutes"></div></section></section>
+    <section class="ops">
+      <div class="card pad"><h3>Operator station</h3><p class="note" id="ctlnote" style="margin-bottom:10px"></p><div id="controls"></div><div id="scenbox"></div></div>
+      <div class="card pad"><h3>Readouts</h3><div class="tiles" id="tiles"></div><details class="more" id="more"><summary>More readouts</summary><div class="tiles" id="tilesMore"></div></details></div>
+      <div class="card pad insp" id="insp"><h3>Inspector</h3><p class="note">Tap or click any device in the drawing.</p></div></section>
     <section class="ops2">
-      <div class="card pad insp" id="insp"><h3>Inspector</h3><p class="note">Click any device in the drawing.</p></div>
       <div class="card pad"><h3>${cfg.logTitle||'Alarm and event log'}</h3><ul class="log" id="log"></ul></div>
       <div class="card pad" id="extra"><h3>${cfg.extraTitle||'Notes'}</h3><div id="extrabody"></div></div></section>
   </main>`;
@@ -163,7 +165,15 @@ function mount(cfg){
     $$('[data-step]',svg).forEach(el=>{ const s=+el.dataset.step, u=+(el.dataset.until||99); el.classList.toggle('hid',E.step<s||E.step>u); });
     $$('[data-step]',$('main')).forEach(el=>{ if(svg.contains(el)) return; const s=+el.dataset.step,u=+(el.dataset.until||99); el.classList.toggle('hidctl',E.step<s||E.step>u); });
     $$('[data-step]',svg).forEach(el=>el.classList.toggle('fresh',+el.dataset.step===E.step&&E.step>1));
-    renderRail(); renderStepCard();
+    renderRail(); renderStepCard(); requestAnimationFrame(focusNew);
+  }
+  /* on a narrow screen, scroll the drawing to the parts this step adds */
+  function focusNew(){
+    const sc=$('.scroll'); if(sc.scrollWidth<=sc.clientWidth+4) return;
+    const els=$$(`[data-step="${E.step}"]`,svg).filter(e=>!e.classList.contains('hid')&&e.getBBox);
+    let x0=Infinity,x1=-Infinity; els.forEach(e=>{ try{ const b=e.getBBox(); if(b.width){ x0=Math.min(x0,b.x); x1=Math.max(x1,b.x+b.width); } }catch(_){} });
+    if(!isFinite(x0)) return; const k=svg.clientWidth/cfg.viewBox[0];
+    sc.scrollTo({left:Math.max(0,(x0+x1)/2*k-sc.clientWidth/2),behavior:'smooth'});
   }
   function renderRail(){
     const p=Progress.get(cfg.id);
@@ -172,16 +182,24 @@ function mount(cfg){
     $('#rtitle').textContent=cfg.steps[E.step-1].title;
     $('#skip').style.display=p.unlocked>=N?'none':'';
   }
+  // controls named by the step move into the step card, next to "Try"; the rest stay in the operator station
+  let ctlRows=null;
+  function restoreRows(){ ctlRows=ctlRows||[...$('#controls').children]; ctlRows.forEach(r=>$('#controls').appendChild(r)); }
+  function stepRows(){ const ids=cfg.steps[E.step-1].controls||[]; return ids.map(id=>document.getElementById(id)?.closest('.row')).filter(Boolean); }
   function renderStepCard(){
+    restoreRows();
     const s=cfg.steps[E.step-1], p=Progress.get(cfg.id), done=p.done.includes(E.step);
     const c=s.check;
     $('#stepcard').innerHTML=`<h3>Step ${E.step} of ${N} · ${s.title}</h3>
-      <p class="idea">${s.idea}</p><p class="try"><b>Try:</b> ${s.try}</p>
+      <p class="idea">${s.idea}</p><div class="try"><p><b>Try:</b> ${s.try}</p><div class="stepctl" id="stepctl"></div></div>
       ${c?`<div class="check"><p>${c.q}</p>${c.options.map((o,i)=>`<label><input type="radio" name="chk" value="${i}" ${done&&i===c.answer?'checked':''}> <span>${o}</span></label>`).join('')}<div id="fb"></div></div>`:''}
       ${done&&E.step<N?`<button class="btn go next" id="next">Next step →</button>`:''}`;
     if(done&&c) $('#fb').innerHTML=`<div class="fb ok">${c.why}</div>`;
     $$('#stepcard input[name=chk]').forEach(r=>r.onchange=()=>answer(+r.value));
     $('#next')&&($('#next').onclick=()=>goto(E.step+1));
+    const rows=stepRows(); rows.forEach(r=>$('#stepctl').appendChild(r)); $('#stepctl').style.display=rows.length?'':'none';
+    const left=ctlRows.filter(r=>r.parentNode===$('#controls')&&!r.classList.contains('hidctl')).length;
+    $('#ctlnote').textContent= rows.length ? (left?'This step\u2019s controls are in the step card. The rest are here.':'This step\u2019s controls are in the step card.') : '';
   }
   function answer(i){
     const c=cfg.steps[E.step-1].check;
@@ -199,7 +217,7 @@ function mount(cfg){
 
   /* plant reset and scenarios */
   function resetPlant(msg){
-    E.log.length=0; E.S=cfg.reset(E); E.scenario=null;
+    E.log.length=0; E.S=cfg.reset(E); E.scenario=null; E.hist=[]; E.marks=[];
     $$('#scen button').forEach(b=>b.setAttribute('aria-pressed','false'));
     $('#lesson')&&($('#lesson').textContent='Pick a scenario. Each one starts from a fresh plant.');
     cfg.steps[E.step-1].setup?.(E.S,E);
@@ -234,13 +252,41 @@ function mount(cfg){
       P.flow.style.opacity=fl>0?.85:0; if(fl>0){ P.off-=rdt*E.speed*38*Math.max(.3,Math.min(3,fl)); P.flow.style.strokeDashoffset=P.off; } }
   }
   function renderStatus(){ const [m,c]=cfg.status(E.S,E); const el=$('#status'); if(el.textContent!==m) el.textContent=m; el.className='status '+(c||''); }
-  function renderTiles(){ const html=cfg.tiles(E.S,E).map(([k,v,c])=>`<div class="ro ${c||''}"><small>${k}</small><b>${v}</b></div>`).join(''); const el=$('#tiles'); if(el._h!==html){ el.innerHTML=html; el._h=html; } }
+  function renderTiles(){
+    const key=cfg.steps[E.step-1].key||[], all=cfg.tiles(E.S,E), t=([k,v,c],x)=>`<div class="ro ${c||''} ${x||''}"><small>${k}</small><b>${v}</b></div>`;
+    const main=key.length? key.map(k=>all.find(r=>r[0]===k)).filter(Boolean) : all, rest=key.length? all.filter(r=>!key.includes(r[0])) : [];
+    const h1=main.map(r=>t(r,key.length?'key':'')).join(''), h2=rest.map(r=>t(r)).join('');
+    const a=$('#tiles'),b=$('#tilesMore'); if(a._h!==h1){ a.innerHTML=h1; a._h=h1; } if(b._h!==h2){ b.innerHTML=h2; b._h=h2; }
+    $('#more').style.display=rest.length?'':'none'; $('#more summary').textContent=`More readouts (${rest.length})`;
+  }
+  /* trend strip: one sample per sim second, last 3 minutes, with event marks */
+  const WIN=180;
+  E.hist=[]; E.marks=[];
+  E.mark=(text,cls='')=>E.marks.push({t:E.S.t,text,cls});
+  E.note=(text,cls='')=>{ E.addLog(text,cls); E.mark(text,cls); };   // log it and mark it on the trends
+  function sample(){ const tr=cfg.trends; if(!tr) return; E.hist.push({t:E.S.t,v:tr.map(x=>x.get(E.S,E))}); while(E.hist.length&&E.hist[0].t<E.S.t-WIN) E.hist.shift(); E.marks=E.marks.filter(m=>m.t>=E.S.t-WIN); }
+  function renderTrends(){
+    const tr=cfg.trends, el=$('#trends'); if(!tr){ el.style.display='none'; return; }
+    const W=300,H=44, t1=E.S.t, t0=t1-WIN, X=t=>((t-t0)/WIN*W).toFixed(1);
+    const vis=tr.map((x,i)=>[x,i]).filter(([x])=>E.step>=(x.step||1));
+    const h=vis.map(([x,i])=>{
+      const vals=E.hist.map(s=>s.v[i]), cur=vals.length?vals[vals.length-1]:x.get(E.S,E);
+      const mx=Math.max(x.max||1,...vals), Y=v=>(H-2-(H-6)*Math.min(1,v/mx)).toFixed(1);
+      const pts=E.hist.map((s,j)=>`${X(s.t)},${Y(vals[j])}`).join(' ');
+      const lim=x.limit!=null?`<line x1="0" x2="${W}" y1="${Y(x.limit)}" y2="${Y(x.limit)}" class="tlim"/>`:'';
+      const st=x.state?x.state(cur):'';
+      return `<div class="trend ${st}"><div class="th"><span>${x.label}</span><b>${x.fmt?x.fmt(cur):fx(cur,0)}</b></div>
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${lim}${E.marks.map(m=>`<line x1="${X(m.t)}" x2="${X(m.t)}" y1="0" y2="${H}" class="tmark ${m.cls}"/>`).join('')}<polyline points="${pts}" class="tline"/></svg></div>`;
+    }).join('');
+    const marks=E.marks.length?`<p class="tnotes">${E.marks.map(m=>`<span class="${m.cls}">${clockFmt(m.t)} ${m.text}</span>`).join('')}</p>`:'';
+    el.innerHTML=`<div class="tgrid">${h}</div>${marks}<p class="tcap">Last ${WIN/60} minutes. Dashed lines mark events; the faint line is the limit.</p>`;
+  }
   function renderExtra(){ if(!cfg.extra) { $('#extra').style.display='none'; return; } const h=cfg.extra(E.S,E); const el=$('#extrabody'); if(el._h!==h){ el.innerHTML=h; el._h=h; } }
-  function tick(force){ renderStatus(); renderTiles(); renderInsp(); renderExtra(); $('#clock').textContent=clockFmt(E.S.t); }
+  function tick(force){ renderStatus(); renderTiles(); renderTrends(); renderInsp(); renderExtra(); $('#clock').textContent=clockFmt(E.S.t); }
   E.tick=tick;
 
   const simRate=cfg.simRate||1, dtMax=cfg.dtMax||.1;
-  function advance(simSeconds){ let sim=simSeconds; while(sim>0){ const h=Math.min(dtMax,sim); cfg.step(E.S,h,E); sim-=h; } }
+  function advance(simSeconds){ let sim=simSeconds; while(sim>0){ const h=Math.min(dtMax,sim); cfg.step(E.S,h,E); sim-=h; if(!E.hist.length||E.S.t-E.hist[E.hist.length-1].t>=1) sample(); } }
   let last=performance.now(), acc=0;
   function frame(now){
     const rdt=Math.min(.1,(now-last)/1000); last=now;

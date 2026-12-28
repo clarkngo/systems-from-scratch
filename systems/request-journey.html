@@ -79,9 +79,9 @@ function step(S,dt,E){
   } else S.retryRate=0;
   // circuit breaker on the database line
   if(brk){
-    if(S.cb==='CLOSED'){ S.slowT = S.dbLat>.3 ? S.slowT+dt : 0; if(S.slowT>2){ S.cb='OPEN'; S.cbT=0; E.addLog(`CB-1 OPEN: database calls taking ${fx(S.dbLat*1000,0)} ms. Workers answer from fallback.`,'warn'); } }
+    if(S.cb==='CLOSED'){ S.slowT = S.dbLat>.3 ? S.slowT+dt : 0; if(S.slowT>2){ S.cb='OPEN'; S.cbT=0; E.note(`CB-1 OPEN: database calls taking ${fx(S.dbLat*1000,0)} ms. Workers answer from fallback.`,'warn'); } }
     else if(S.cb==='OPEN'){ S.cbT+=dt; if(S.cbT>10){ S.cb='HALF'; S.cbT=0; E.addLog('CB-1 half-open: letting trial calls through.',''); } }
-    else { S.cbT+=dt; if(S.dbLat>.3){ S.cb='OPEN'; S.cbT=0; E.addLog('CB-1 trial calls still slow. OPEN again.','warn'); } else if(S.cbT>5){ S.cb='CLOSED'; S.slowT=0; E.addLog('CB-1 CLOSED: database healthy.','ok'); } }
+    else { S.cbT+=dt; if(S.dbLat>.3){ S.cb='OPEN'; S.cbT=0; E.addLog('CB-1 trial calls still slow. OPEN again.','warn'); } else if(S.cbT>5){ S.cb='CLOSED'; S.slowT=0; E.note('CB-1 CLOSED: database healthy.','ok'); } }
   } else { if(S.cb!=='CLOSED'&&st>=7) E.addLog('CB-1 bypassed: breaker switched off.',''); S.cb='CLOSED'; }
   // autoscaler
   if(pool){
@@ -227,7 +227,7 @@ function tiles(S,E){
     ['Utilization',`${fx(S.util*100,0)} %`, S.util>.95?'bad':S.util>.75?'warn':''],
     ['Capacity',`${fx(S.capRate,0)}/s`,''],
     ['Errors',`${fx(e,1)} %`, e>5?'bad':e>1?'warn':'ok']];
-  if(st>=3) t.push(['Queue',`${fx(S.q,0)}`, S.q>500?'bad':S.q>100?'warn':''],['Wait (L ÷ λ)',`${fx(S.q/Math.max(1,S.capRate),2)} s`,'']);
+  if(st>=3) t.push(['Queue',`${fx(S.q,0)}`, S.q>500?'bad':S.q>100?'warn':''],['Wait (L ÷ throughput)',`${fx(S.q/Math.max(1,S.capRate),2)} s`,'']);
   if(st>=4) t.push(['DB load',`${fx(S.r.db,0)}/s · ${fx(S.dbRho*100,0)} %`, S.dbRho>.8?'bad':S.dbRho>.6?'warn':''],['DB latency',`${fx(S.dbLat*1000,0)} ms`, S.dbLat>.3?'bad':S.dbLat>.1?'warn':'']);
   if(st>=5) t.push(['Workers',`${S.workers}${S.boot.length?` +${S.boot.length} booting`:''}`,S.boot.length?'warn':'']);
   if(st>=6) t.push(['429 refused',`${fx(S.r.rej,0)}/s`, S.r.rej>1?'warn':'']);
@@ -280,7 +280,7 @@ function sync(E){
   document.querySelectorAll('#cRetry button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===S.retry)));
 }
 function bind(E){
-  const $=s=>document.querySelector(s), L=E.addLog;
+  const $=s=>document.querySelector(s), L=E.note;
   $('#cLam').oninput=e=>{ E.S.lam=+e.target.value; sync(E); };
   $('#cLam').onchange=()=>L(`Arrivals set to ${E.S.lam} req/s.`);
   $('#cBurst').onclick=()=>{ E.S.burst+=300; L('Burst: 300 requests arrive at once.','warn'); };
@@ -300,37 +300,37 @@ function bind(E){
 
 /* ---------- steps ---------- */
 const STEPS=[
-  {title:'Requests are a flow', setup:S=>{S.lam=20;},
+  {title:'Requests are a flow', controls:['cLam'], key:['Arrivals','Latency','Utilization','Capacity'], setup:S=>{S.lam=20;},
    idea:'Treat a web service as a plant whose fluid is requests. Arrivals are a flow rate in requests per second. A <b>worker</b> is a pump: it holds 2 requests at a time and each takes 50 ms, so it can move at most 2 ÷ 0.05 = <b>40 req/s</b>. <b>Latency</b> is how long one request spends inside.',
    try:'Move <i>Arrivals</i> anywhere between 5 and 35 req/s. Latency stays at 50 ms: below capacity, nobody waits. Click the pump to inspect it.',
    check:{q:'A worker holds 4 requests at a time, and each takes 100 ms. What is its capacity?',options:['4 req/s','10 req/s','40 req/s','400 req/s'],answer:2,
      why:'Capacity = concurrency ÷ service time = 4 ÷ 0.1 s = 40 req/s.',hints:['That is how many it holds at once, not how many per second.','That is one request at a time: 1 ÷ 0.1 s. It holds 4.',null,'Check the units: 100 ms is 0.1 s.']}},
-  {title:'Overload and the backlog', setup:S=>{S.lam=30;},
+  {title:'Overload and the backlog', controls:['cLam'], key:['Arrivals','Capacity','Latency','Errors'], setup:S=>{S.lam=30;},
    idea:'<b>Utilization</b> = arrivals ÷ capacity. Below 100 % the pump keeps up. Above it, the extra has nowhere to go but a small <b>backlog</b> (30 requests here, like a socket backlog). It fills, latency jumps, then requests spill into the <b>503</b> drain on the floor.',
    try:'Push <i>Arrivals</i> to 45 req/s and watch the drain. Then drop back to 35 and see it recover.',
    check:{q:'Arrivals are 45 req/s and capacity is 40 req/s. What happens over the next minute?',options:['Latency rises a little, then settles','The backlog grows by about 5 a second until it is full, then about 5 req/s are dropped','The worker speeds up to match'],answer:1,
      why:'A pump cannot beat its capacity. The extra 5 req/s piles up, and once the backlog is full the extra is lost.'}},
-  {title:'A queue buffers bursts', setup:S=>{S.lam=30;},
+  {title:'A queue buffers bursts', controls:['cLam','cBurst'], key:['Queue','Wait (L ÷ throughput)','Latency','Errors'], setup:S=>{S.lam=30;},
    idea:'A big <b>queue</b> tank (1000) between the door and the pump lets a burst wait instead of spilling. It costs time. <b>Little’s law</b>: wait = queue depth ÷ throughput. Clients give up after 2 s, so a deep queue turns overload into <b>timeouts</b>: the work is done, but nobody is waiting for the answer.',
    try:'Press <i>Send 300 at once</i> and watch the level rise and drain. Then hold Arrivals at 45 and watch the queue fill until requests time out.',
    check:{q:'The queue holds 200 requests and the worker serves 40 per second. How long does a new request wait?',options:['0.2 s','5 s','40 s','8000 s'],answer:1,
      why:'Wait = L ÷ λ = 200 ÷ 40/s = 5 s. Already past a 2 s client timeout.'}},
-  {title:'Cache and database', setup:S=>{S.lam=30;S.hit=.8;},
+  {title:'Cache and database', controls:['cHit','cSlow'], key:['DB load','DB latency','Capacity','Latency'], setup:S=>{S.lam=30;S.hit=.8;},
    idea:'Each request needs data. The <b>database</b> is the shared vessel: a call takes about 30 ms ÷ (1 − utilization), flat when it is idle and steep near full. A <b>cache</b> beside it answers repeat reads; only <b>misses</b> reach the database. A worker’s service time is now 40 ms plus a database call on each miss.',
    try:'At 30 req/s, slide <i>Cache hit</i> from 80 % to 0 % and watch database load. Then set <i>DB slowdown</i> to 6× and see the worker’s capacity fall.',
    check:{q:'The cache hit ratio drops from 90 % to 80 %. What happens to database load?',options:['It drops by 10 %','It rises by 10 %','It doubles','It does not change'],answer:2,
      why:'Misses go from 10 % to 20 % of requests: twice as many reach the database.'}},
-  {title:'Load balancer, pool and autoscaler', setup:S=>{S.lam=60;S.workers=2;},
+  {title:'Load balancer, pool and autoscaler', controls:['cLam','cAuto'], key:['Workers','Utilization','Queue','Latency'], setup:S=>{S.lam=60;S.workers=2;},
    idea:'To go past one pump, run several in parallel behind a manifold. The <b>load balancer</b> spreads requests across them. The <b>autoscaler</b> is a controller: it watches utilization, boots a worker when it stays above 75 % for 5 s, and retires one when it sits under 30 % for 30 s. A new worker takes <b>20 s</b> to boot.',
    try:'Jump <i>Arrivals</i> to 200 req/s. Watch the queue fill while workers boot one by one, then drain.',
    check:{q:'The autoscaler reacts within seconds. Why does the queue still fill?',options:['The load balancer sends everything to one worker','New workers take time to boot, so capacity lags demand','The autoscaler only removes workers','The queue is too small'],answer:1,
      why:'Control has delay: the reading has to stay high, then each worker boots for 20 s. During the lag, the queue absorbs the difference.'}},
-  {title:'Rate limiter: the token bucket', setup:S=>{S.lam=60;S.workers=4;},
+  {title:'Rate limiter: the token bucket', controls:['cLam','cLim'], key:['429 refused','Queue','Latency','Errors'], setup:S=>{S.lam=60;S.workers=4;},
    idea:'At the door sits a <b>token bucket</b>: up to 200 permits, refilled at 120 per second. Each admitted request spends one. With the bucket empty, a request gets <b>429 Too Many Requests</b> at once. Short bursts up to the bucket size pass; the long-run rate can never beat the refill. Refusing at the door is cheap; queueing and timing out is not.',
    try:'Set <i>Arrivals</i> to 250 req/s. The bucket empties, the 429 drain fills, and the queue stays short. Switch the limiter off and compare.',
    check:{q:'The bucket is full at 200 tokens and refills at 120/s. 300 requests arrive at the same instant. What happens?',options:['All 300 pass','200 pass and 100 are refused','120 pass and 180 are refused','None pass until the bucket refills'],answer:1,
      why:'A burst can spend the whole bucket, 200 tokens, but no more. In an instant the refill adds almost nothing.'}},
-  {title:'Timeouts, retries and the circuit breaker', setup:S=>{S.lam=60;S.workers=3;S.retry='backoff';S.cbOn=true;S.refill=300;S.cap=300;S.tokens=300;},
+  {title:'Timeouts, retries and the circuit breaker', controls:['cRetry','cCB','cSlow'], key:['Retries','Breaker','DB latency','Errors'], setup:S=>{S.lam=60;S.workers=3;S.retry='backoff';S.cbOn=true;S.refill=300;S.cap=300;S.tokens=300;},
    idea:'Clients that time out often <b>retry</b>. With exponential backoff and jitter they add a little load. Retrying at once multiplies load exactly when the system is slowest: a <b>feedback loop</b>. The <b>circuit breaker</b> is a valve on the database line: when calls take over 300 ms for 2 s it opens, and workers answer from a fallback without waiting. After 10 s it half-opens to test the database.',
    try:'Turn CB-1 off, set retry to <i>Immediate ×3</i>, then set <i>DB slowdown</i> to 8× for 20 s and back to 1×. Watch whether it recovers. Reset and repeat with CB-1 on.',
    check:{q:'Why do immediate retries make an outage worse?',options:['They use more bandwidth','Each failure comes back as more requests, adding load when capacity is lowest','Retried requests are bigger','They bypass the rate limiter'],answer:1,
@@ -344,16 +344,16 @@ const STEPS=[
 const SCEN=[
   {k:'spike',title:'Traffic spike',sub:'3× arrivals for a minute',
    lesson:'At 10 s a link goes viral: arrivals triple to 240 req/s for 60 s. The rate limiter refuses what is over 300/s, the queue absorbs the rest while the autoscaler boots workers 20 s at a time. Watch latency peak, then fall as capacity arrives, and the autoscaler retire workers afterwards.',
-   start:(S,E)=>{ S.events.push({at:10,fn:(S)=>{S.spike=3;E.addLog('Traffic spike: arrivals ×3.','warn');}},{at:70,fn:(S)=>{S.spike=1;E.addLog('Spike over: arrivals back to normal.','ok');}}); }},
+   start:(S,E)=>{ S.events.push({at:10,fn:(S)=>{S.spike=3;E.note('Traffic spike: arrivals ×3.','warn');}},{at:70,fn:(S)=>{S.spike=1;E.note('Spike over: arrivals back to normal.','ok');}}); }},
   {k:'slowdb',title:'Slow database',sub:'An index rebuild, 90 seconds',
    lesson:'At 10 s an index rebuild cuts the database to a tenth of its speed for 90 s. Every worker now spends most of each request waiting on a database call, so worker capacity collapses and the queue fills. The autoscaler sees busy workers and boots all twelve, but busy is not the same as useful: more workers only line up more calls at the same choked database, and requests keep timing out until the rebuild ends. The fix is at the bottleneck, not upstream of it.',
-   start:(S,E)=>{ S.events.push({at:10,fn:(S)=>{S.dbSlow=10;E.addLog('DB-1: index rebuild starts. Calls 10× slower.','warn');E.cfg.sync(E);}},{at:100,fn:(S)=>{S.dbSlow=1;E.addLog('DB-1: index rebuild finished.','ok');E.cfg.sync(E);}}); }},
+   start:(S,E)=>{ S.events.push({at:10,fn:(S)=>{S.dbSlow=10;E.note('DB-1: index rebuild starts. Calls 10× slower.','warn');E.cfg.sync(E);}},{at:100,fn:(S)=>{S.dbSlow=1;E.note('DB-1: index rebuild finished.','ok');E.cfg.sync(E);}}); }},
   {k:'storm',title:'Retry storm',sub:'A 30 s hiccup that does not end',
    lesson:'Clients retry immediately, up to 3 times, so one failing user becomes four requests. At 10 s the database hiccups (8× slower) for only 30 s. The queue fills, requests time out, and every timeout comes back as two more requests. When the database recovers, the storm does not: the queue is full of requests nobody is waiting for, so they all time out and come back as more retries. It ends only once the autoscaler has added enough workers to outrun it. This is a metastable failure.',
-   start:(S,E)=>{ S.retry='storm'; S.cbOn=false; S.events.push({at:10,fn:(S)=>{S.dbSlow=8;E.addLog('DB-1 hiccup: calls 8× slower.','warn');E.cfg.sync(E);}},{at:40,fn:(S)=>{S.dbSlow=1;E.addLog('DB-1 healthy again. Is the system?','ok');E.cfg.sync(E);}}); }},
+   start:(S,E)=>{ S.retry='storm'; S.cbOn=false; S.events.push({at:10,fn:(S)=>{S.dbSlow=8;E.note('DB-1 hiccup: calls 8× slower.','warn');E.cfg.sync(E);}},{at:40,fn:(S)=>{S.dbSlow=1;E.note('DB-1 healthy again. Is the system?','ok');E.cfg.sync(E);}}); }},
   {k:'breaker',title:'Breaker saves the day',sub:'Same hiccup, CB-1 on',
    lesson:'The same 30 s hiccup and the same impatient clients, but CB-1 is on. Two seconds into the slowdown the breaker opens: workers stop waiting on the database and answer from a fallback, so capacity stays high, the queue never builds and nothing times out. It half-opens every 10 s to test, and closes once the database is healthy. Users saw a degraded page for half a minute instead of an outage.',
-   start:(S,E)=>{ S.retry='storm'; S.cbOn=true; S.events.push({at:10,fn:(S)=>{S.dbSlow=8;E.addLog('DB-1 hiccup: calls 8× slower.','warn');E.cfg.sync(E);}},{at:40,fn:(S)=>{S.dbSlow=1;E.addLog('DB-1 healthy again.','ok');E.cfg.sync(E);}}); }},
+   start:(S,E)=>{ S.retry='storm'; S.cbOn=true; S.events.push({at:10,fn:(S)=>{S.dbSlow=8;E.note('DB-1 hiccup: calls 8× slower.','warn');E.cfg.sync(E);}},{at:40,fn:(S)=>{S.dbSlow=1;E.note('DB-1 healthy again.','ok');E.cfg.sync(E);}}); }},
 ];
 
 SFS.mount({
@@ -369,6 +369,14 @@ SFS.mount({
   scene, pipes:PIPES, devices:DEV, controls:CONTROLS,
   reset, step, render, status, tiles, extra, sync, bind,
   hum:S=>S.util, alarm:S=>S.aErr,
+  trends:[
+    {label:'Arrivals /s', get:S=>S.r.off, max:50},
+    {label:'Latency', get:S=>S.lat, max:.2, limit:TIMEOUT, fmt:v=>v<1?`${fx(v*1000,0)} ms`:`${fx(v,1)} s`, state:v=>v>1?'bad':v>.3?'warn':''},
+    {label:'Errors', step:2, get:S=>errorPct(S), max:10, limit:5, fmt:v=>`${fx(v,0)} %`, state:v=>v>5?'bad':v>1?'warn':''},
+    {label:'Queue', step:3, get:S=>S.q, max:50, limit:1000},
+    {label:'DB call', step:4, get:S=>S.dbLat, max:.1, fmt:v=>`${fx(v*1000,0)} ms`, state:v=>v>.3?'bad':v>.1?'warn':''},
+    {label:'Workers', step:5, get:S=>S.workers, max:12},
+  ],
 });
 })();
 </script>
