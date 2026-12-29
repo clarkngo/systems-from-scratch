@@ -4,7 +4,7 @@
 window.SFS_SYSTEMS=[
   {id:'request-journey', href:'systems/request-journey.html', domain:'Computing', title:'Request journey',
    blurb:'A web request through a token-bucket rate limiter, load balancer, queue, autoscaling workers, cache and database, drawn as a plant.',
-   steps:8, scenarios:['Traffic spike','Slow database','Retry storm','Circuit breaker saves the day']},
+   steps:10, scenarios:['Traffic spike','Slow database','Retry storm','Circuit breaker saves the day','Scraper flood (attack)','Cache stampede']},
   {id:'oily-water', href:null, domain:'Plant', title:'Oily water separator', status:'Planned',
    blurb:'A ship’s bilge separator and 15 ppm alarm under MARPOL Annex I, built up from “oil floats” to the full discharge system.',
    steps:9, scenarios:['Normal watch','Detergent slug','Fouled coalescer','Flushed sample line']},
@@ -25,7 +25,7 @@ window.SFS_PARTS={
     uses:[['request-journey','Queue Q-1']]},
   bucket:{name:'Token bucket', kind:'Control',
     d:'A small tank of permits that refills at a steady rate. Each unit of flow spends one permit; with none left, the flow is refused. It allows short bursts up to the bucket size but caps the long-run rate at the refill rate.',
-    uses:[['request-journey','Rate limiter RL-1']]},
+    uses:[['request-journey','Rate limiter RL-1 (shared, and per client in the scraper flood)']]},
   splitter:{name:'Manifold / splitter', kind:'Flow',
     d:'Divides one flow across several parallel machines. A load balancer is a manifold that also checks which outlets are healthy.',
     uses:[['request-journey','Load balancer LB-1']]},

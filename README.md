@@ -12,7 +12,7 @@ The same handful of parts (source, pump, tank, valve, controller, instrument, dr
 
 | System | Domain | Steps | Scenarios |
 |---|---|---|---|
-| [Request journey](systems/request-journey.html) | Computing | 8 | Traffic spike, slow database, retry storm, circuit breaker saves the day |
+| [Request journey](systems/request-journey.html) | Computing | 10 | Traffic spike, slow database, retry storm, circuit breaker saves the day, scraper flood (attack), cache stampede |
 | Oily water separator | Plant | planned | |
 
 ## How a system page works

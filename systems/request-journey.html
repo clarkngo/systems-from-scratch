@@ -33,23 +33,33 @@ function reset(){
     hit:.8, dbSlow:1, dbLat:.03, dbRho:0,
     retry:'none', cbOn:false, cb:'CLOSED', cbT:0, slowT:0, retryRate:0,
     svc:.05, lat:.05, util:0, fail:0, capRate:40,
-    r:{off:0,adm:0,rej:0,drop:0,srv:0,ok:0,bad:0,fb:0,db:0},
-    tot:{in:0,ok:0,fb:0,rej:0,drop:0,bad:0},
+    r:{off:0,adm:0,rej:0,urej:0,drop:0,srv:0,ok:0,bad:0,fb:0,db:0},
+    tot:{in:0,ok:0,fb:0,rej:0,urej:0,drop:0,bad:0,bot:0},
+    bot:0, perClient:false, missCost:1, warm:0,
     aLat:false, aErr:false, events:[], touched:{}, seen:{}};
 }
 const sm=(a,b,dt,tau)=>a+(b-a)*(1-Math.exp(-dt/tau));
 
 function step(S,dt,E){
-  const st=E.step, lim=st>=6, pool=st>=5, cache=st>=4, db=st>=4, brk=st>=7&&S.cbOn, rty=st>=7;
+  // steps: 3 queue · 4 cache+db · 5 pool · 6 autoscaler · 7 limiter · 8 retries · 9 breaker · 10 all
+  const st=E.step, lim=st>=7, pool=st>=5, auto=st>=6&&S.auto, cache=st>=4, db=st>=4, brk=st>=9&&S.cbOn, rty=st>=8;
   S.t+=dt;
   S.events=S.events.filter(ev=>{ if(S.t>=ev.at){ ev.fn(S,E); return false; } return true; });
   S.qCap= st>=3 ? 1000 : 30;
   const N= pool? S.workers : 1;
   // arrivals and retries
-  const off = S.lam*S.spike + (rty? S.retryRate : 0);
+  const userOff = S.lam*S.spike + (rty? S.retryRate : 0);
+  // a scraper: one client sending far more than any person; a per-client limit caps it before the shared bucket
+  let botOff=S.bot, botCut=0;
+  if(lim&&S.limOn&&S.perClient){ botCut=Math.max(0,botOff-20); botOff-=botCut; }
+  const off = userOff + botOff;
   const inflow = off*dt + S.burst; S.burst=0;
   let adm=inflow, rej=0;
   if(lim&&S.limOn){ S.tokens=Math.min(S.cap,S.tokens+S.refill*dt); adm=Math.min(inflow,S.tokens); S.tokens-=adm; rej=inflow-adm; }
+  const userShare = off>0 ? userOff/off : 1, urej=rej*userShare;   // the shared bucket cannot tell users from the bot
+  rej+=botCut*dt; S.tot.bot+=S.bot*dt;
+  // cold cache: misses are expensive while it refills, and it warms as misses are fetched
+  if(S.warm>0){ S.hit=sm(S.hit,S.warm,dt,25); S.missCost=1+2*clamp((S.warm-S.hit)/S.warm,0,1); if(S.warm-S.hit<.01){ S.hit=S.warm; S.warm=0; S.missCost=1; E.note('C-1 warm again.','ok'); } }
   S.q+=adm; const drop=Math.max(0,S.q-S.qCap); S.q-=drop;
   // workers
   const miss = cache? 1-S.hit : 1;
@@ -59,7 +69,7 @@ function step(S,dt,E){
   const srv=Math.min(S.q,S.capRate*dt); S.q-=srv;
   S.util = S.capRate>0 ? Math.min(1, srv/(S.capRate*dt) + (S.q>1?1:0)) : 0;
   // database: response time rises as 1/(1-rho)
-  const dbRate = db && !open ? srv/dt*miss : 0;
+  const dbRate = db && !open ? srv/dt*miss*S.missCost : 0;
   const dbCap = 150/S.dbSlow;
   S.dbRho = Math.min(.97,dbRate/dbCap);
   S.dbLat = sm(S.dbLat, .03*S.dbSlow/(1-S.dbRho), dt, 1.5);
@@ -67,29 +77,29 @@ function step(S,dt,E){
   S.lat = S.q/Math.max(1,S.capRate) + S.svc;
   S.fail = st>=3 ? clamp((S.lat-(TIMEOUT-.5))/1,0,1) : 0;
   const srvR=srv/dt, badR=srvR*S.fail, fbR=open? srvR*(1-S.fail)*miss : 0, okR=srvR*(1-S.fail)-fbR;
-  const R={off, adm:adm/dt, rej:rej/dt, drop:drop/dt, srv:srvR, ok:okR, bad:badR, fb:fbR, db:dbRate};
+  const R={off: off+botCut, adm:adm/dt, rej:rej/dt, urej:urej/dt, drop:drop/dt, srv:srvR, ok:okR, bad:badR, fb:fbR, db:dbRate};
   for(const k in R) S.r[k]=sm(S.r[k],R[k],dt,.8);
-  S.tot.in+=inflow; S.tot.ok+=okR*dt; S.tot.fb+=fbR*dt; S.tot.rej+=rej; S.tot.drop+=drop; S.tot.bad+=badR*dt;
+  S.tot.in+=inflow; S.tot.ok+=okR*dt; S.tot.fb+=fbR*dt; S.tot.rej+=rej; S.tot.urej+=urej; S.tot.drop+=drop; S.tot.bad+=badR*dt;
   // client retries
   if(rty){
     // f = share of attempts that fail; each new request retries up to 3 times (storm) or once, later (backoff)
-    const f = off>0 ? clamp((badR+drop/dt+rej/dt)/off,0,1) : 0, base=S.lam*S.spike;
+    const f = clamp(((badR+drop/dt)*userShare+urej/dt)/Math.max(1e-6,userOff),0,1), base=S.lam*S.spike;
     const tgt = S.retry==='storm' ? base*(f+f*f+f*f*f) : S.retry==='backoff' ? base*f*.4 : 0;
-    S.retryRate = sm(S.retryRate,tgt,dt,S.retry==='storm'?.6:4);
+    S.retryRate = sm(S.retryRate,tgt,dt,S.retry==='storm'?.6:4); if(S.retryRate>100) S.seen.storm=true;
   } else S.retryRate=0;
   // circuit breaker on the database line
   if(brk){
     if(S.cb==='CLOSED'){ S.slowT = S.dbLat>.3 ? S.slowT+dt : 0; if(S.slowT>2){ S.cb='OPEN'; S.cbT=0; E.note(`CB-1 OPEN: database calls taking ${fx(S.dbLat*1000,0)} ms. Workers answer from fallback.`,'warn'); } }
     else if(S.cb==='OPEN'){ S.seen.open=true; S.cbT+=dt; if(S.cbT>10){ S.cb='HALF'; S.cbT=0; E.addLog('CB-1 half-open: letting trial calls through.',''); } }
     else { S.cbT+=dt; if(S.dbLat>.3){ S.cb='OPEN'; S.cbT=0; E.addLog('CB-1 trial calls still slow. OPEN again.','warn'); } else if(S.cbT>5){ S.cb='CLOSED'; S.slowT=0; E.note('CB-1 CLOSED: database healthy.','ok'); } }
-  } else { if(S.cb!=='CLOSED'&&st>=7) E.addLog('CB-1 bypassed: breaker switched off.',''); S.cb='CLOSED'; }
+  } else { if(S.cb!=='CLOSED'&&st>=9) E.addLog('CB-1 bypassed: breaker switched off.',''); S.cb='CLOSED'; }
   // autoscaler
   if(pool){
     S.boot=S.boot.filter(at=>{ if(S.t>=at){ S.workers++; E.addLog(`AS-1: worker W-${S.workers} in service (${S.workers} running).`,'ok'); return false; } return true; });
-    if(S.auto){
+    if(auto){
       S.cool=Math.max(0,S.cool-dt);
       S.hiT = S.util>.75 ? S.hiT+dt : 0; S.loT = S.util<.3 ? S.loT+dt : 0;
-      if(S.hiT>5 && S.cool===0 && S.workers+S.boot.length<12){ S.boot.push(S.t+BOOT); S.cool=5; S.hiT=0; E.addLog(`AS-1: utilization ${fx(S.util*100,0)} %. Booting another worker (${BOOT} s).`,''); }
+      if(S.hiT>5 && S.cool===0 && S.workers+S.boot.length<12){ S.boot.push(S.t+BOOT); S.cool=5; S.hiT=0; S.seen.scaled=true; E.addLog(`AS-1: utilization ${fx(S.util*100,0)} %. Booting another worker (${BOOT} s).`,''); }
       if(S.loT>30 && S.workers>2 && !S.boot.length){ S.workers--; S.loT=0; E.addLog(`AS-1: utilization low. Retired a worker (${S.workers} running).`,''); }
     }
   }
@@ -100,7 +110,8 @@ function step(S,dt,E){
   if(!S.aErr && errPct>5 && S.t>2){ S.aErr=true; E.addLog(`ERROR RATE ${fx(errPct,0)} %: users are getting failures.`,'bad'); }
   if(S.aErr && errPct<1){ S.aErr=false; E.addLog('Error rate back under 1 %.','ok'); }
 }
-const errorPct=S=>{ const all=S.r.ok+S.r.fb+S.r.bad+S.r.drop+S.r.rej; return all>.5 ? 100*(S.r.bad+S.r.drop+S.r.rej)/all : 0; };
+// share of real users' requests that fail; the scraper's refusals are not counted as user errors
+const errorPct=S=>{ const u=S.r.off>0?(S.r.off-S.bot)/S.r.off:1, all=(S.r.ok+S.r.fb+S.r.bad+S.r.drop)*u+S.r.urej; return all>.5 ? 100*((S.r.bad+S.r.drop)*u+S.r.urej)/all : 0; };
 
 /* ---------- drawing ---------- */
 function scene(k){
@@ -118,7 +129,7 @@ function scene(k){
     ${k.disp('dCL',30,310,100,'20 req/s')}
     ${k.tag(80,168,'CLIENTS · FT-0')}`)}
 
-  ${k.dev('RL',6,'Rate limiter RL-1, token bucket',`
+  ${k.dev('RL',7,'Rate limiter RL-1, token bucket',`
     ${k.tank('rl',196,104,78,110,'#e3b341',{empty:'#2a3540'})}
     <line x1="235" y1="214" x2="235" y2="250" stroke="#56626c" stroke-width="2.4"/>
     ${k.gate('vRL',235,260)}
@@ -139,8 +150,8 @@ function scene(k){
     ${k.tag(491,150,'Q-1 · QUEUE · LT-1')}`)}
 
   ${pumps}
-  ${k.dev('AS',5,'Autoscaler AS-1',`${k.cabinet('as',900,322,'AS-1','autoscaler')}`)}
-  <path class="tl" data-step="5" d="M900,400 H612 V352" stroke="#2c6fb3" stroke-width="1.6" fill="none" stroke-dasharray="4 3"/>
+  ${k.dev('AS',6,'Autoscaler AS-1',`${k.cabinet('as',900,322,'AS-1','autoscaler')}`)}
+  <path class="tl" data-step="6" d="M900,400 H612 V352" stroke="#2c6fb3" stroke-width="1.6" fill="none" stroke-dasharray="4 3"/>
 
   ${k.dev('C',4,'Cache C-1',`
     <rect x="878" y="214" width="62" height="92" rx="8" fill="url(#gSteelH)" stroke="#56626c" stroke-width="1.5"/>
@@ -149,7 +160,7 @@ function scene(k){
     ${k.disp('dC',870,312,78,'80 % hit')}
     ${k.tag(909,206,'C-1 · CACHE')}`)}
 
-  ${k.dev('CB',7,'Circuit breaker CB-1',`${k.gate('vCB',972,260)}<rect x="967" y="240" width="10" height="9" fill="url(#gMotor)"/>${k.disp('dCB',940,170,64,'CLOSED')}${k.tag(972,162,'CB-1')}`)}
+  ${k.dev('CB',9,'Circuit breaker CB-1',`${k.gate('vCB',972,260)}<rect x="967" y="240" width="10" height="9" fill="url(#gMotor)"/>${k.disp('dCB',940,170,64,'CLOSED')}${k.tag(972,162,'CB-1')}`)}
 
   ${k.dev('DB',4,'Database DB-1',`
     ${k.tank('db',1010,150,140,250,'#6e5aa0',{rx:22})}
@@ -158,7 +169,7 @@ function scene(k){
     ${k.tag(1080,140,'DB-1 · DATABASE · PT-1')}
     <text class="sc-onbody tl" x="1080" y="390" style="font-size:9px;fill:#eef2f5">load</text>`)}
 
-  ${k.dev('D429',6,'429 drain: refused by the rate limiter',k.sump('d429',200,450,100,'429 REFUSED'))}
+  ${k.dev('D429',7,'429 drain: refused by the rate limiter',k.sump('d429',200,450,100,'429 REFUSED'))}
   ${k.dev('D503',2,'Lost-request drain: overflow and timeouts',k.sump('d503',520,450,110,'503 / TIMEOUT'))}
   ${k.dev('OUT',1,'Responses back to users',`${k.disp('dOUT',1090,48,100,'0 ok/s')}`)}
   `;
@@ -173,7 +184,7 @@ const PIPES=[
   {id:'om', d:'M840,120 V330', step:5, color:()=> '#2f9e7a', flow:S=>S.workers>1?S.r.srv/60:0},
   {id:'out',d:'M840,260 H860 V40 H1200', step:1, color:()=> '#2f9e7a', flow:S=>(S.r.ok+S.r.fb)/40},
   {id:'db', d:'M860,260 H1012', step:4, color:S=>dbCol(S.dbLat), flow:S=>S.r.db/15},
-  {id:'rej',d:'M250,262 V452', step:6, thin:1, color:()=> '#8a3b3b', flow:S=>S.r.rej/30},
+  {id:'rej',d:'M250,262 V452', step:7, thin:1, color:()=> '#8a3b3b', flow:S=>S.r.rej/30},
   {id:'drp',d:'M575,262 V452', step:2, thin:1, color:()=> '#8a3b3b', flow:S=>(S.r.drop+S.r.bad)/30},
 ];
 
@@ -189,7 +200,7 @@ function render(S,E,rdt){
     R['wg'+i]?.setAttribute('opacity', on?1:booting?.75:.32);
   });
   R.dCL.textContent=`${fx(S.r.off,0)} req/s`;
-  kit.level(R['rl-fill'],196,104,78,110,S.tokens/S.cap); R.dRL.textContent=st>=6&&S.limOn?`${fx(S.tokens,0)} tok`:'OFF';
+  kit.level(R['rl-fill'],196,104,78,110,S.tokens/S.cap); R.dRL.textContent=st>=7&&S.limOn?`${fx(S.tokens,0)} tok`:'OFF';
   R.vRL.setAttribute('fill', !S.limOn?'#8a9aa6': S.r.rej>1?'#e3b341':'#3ddc84');
   R.dLB.textContent=`${N} × ${fx(S.r.srv/Math.max(1,N),0)}/s`;
   for(let i=0;i<3;i++) R['lbl'+i].setAttribute('fill', ((Math.floor(E.anim*4)%3)===i&&run)?'#3ddc84':'#1f6b45');
@@ -211,6 +222,9 @@ function render(S,E,rdt){
 /* ---------- status, readouts, record ---------- */
 function status(S,E){
   const st=E.step, e=errorPct(S);
+  if(S.bot>0&&S.r.urej>1) return [`A scraper is sending ${fx(S.bot,0)} req/s. The shared bucket can\u2019t tell it from people, so ${fx(S.r.urej,0)} real requests a second are refused too.`+(S.perClient?'':' Turn on per-client limits.'),'trip'];
+  if(S.bot>0&&S.perClient) return [`Per-client limit holding the scraper to 20 req/s; the other ${fx(S.bot-20,0)} are refused at the door. Real users are served in ${fx(S.lat*1000,0)} ms.`,'good'];
+  if(S.warm>0&&S.missCost>1.2) return [`Cold cache: only ${fx(S.hit*100,0)} % hits, and every miss runs the expensive query. Database at ${fx(S.dbRho*100,0)} %, calls ${fx(S.dbLat*1000,0)} ms.`,S.dbRho>.9?'trip':'warn'];
   if(S.cb==='OPEN') return [`Circuit breaker open: the database is slow (${fx(S.dbLat*1000,0)} ms), so workers skip it and answer from fallback. Users get a degraded page, not an error.`,'warn'];
   if(S.aErr) return [`${fx(e,0)} % of requests are failing. Latency ${fx(S.lat,1)} s against a ${TIMEOUT} s client timeout`+(S.r.drop>1?`, and ${fx(S.r.drop,0)} req/s spill out of a full ${st>=3?'queue':'backlog'}`:'')+'.','trip'];
   if(S.aLat) return [`Slow: each request now spends ${fx(S.lat,2)} s inside, mostly waiting in line (${fx(S.q,0)} queued).`,'warn'];
@@ -230,8 +244,10 @@ function tiles(S,E){
   if(st>=3) t.push(['Queue',`${fx(S.q,0)}`, S.q>500?'bad':S.q>100?'warn':''],['Wait (L ÷ throughput)',`${fx(S.q/Math.max(1,S.capRate),2)} s`,'']);
   if(st>=4) t.push(['DB load',`${fx(S.r.db,0)}/s · ${fx(S.dbRho*100,0)} %`, S.dbRho>.8?'bad':S.dbRho>.6?'warn':''],['DB latency',`${fx(S.dbLat*1000,0)} ms`, S.dbLat>.3?'bad':S.dbLat>.1?'warn':'']);
   if(st>=5) t.push(['Workers',`${S.workers}${S.boot.length?` +${S.boot.length} booting`:''}`,S.boot.length?'warn':'']);
-  if(st>=6) t.push(['429 refused',`${fx(S.r.rej,0)}/s`, S.r.rej>1?'warn':'']);
-  if(st>=7) t.push(['Retries',`${fx(S.retryRate,0)}/s`, S.retryRate>20?'bad':S.retryRate>2?'warn':''],['Breaker',S.cbOn?S.cb:'off', S.cb==='OPEN'?'warn':'']);
+  if(st>=7) t.push(['429 refused',`${fx(S.r.rej,0)}/s`, S.r.rej>1?'warn':'']);
+  if(st>=7&&(S.bot>0||S.tot.bot>0)) t.push(['Users refused',`${fx(S.r.urej,0)}/s`, S.r.urej>1?'bad':'ok'],['Scraper',`${fx(S.bot,0)}/s`, S.bot>0?'bad':'']);
+  if(st>=8) t.push(['Retries',`${fx(S.retryRate,0)}/s`, S.retryRate>20?'bad':S.retryRate>2?'warn':'']);
+  if(st>=9) t.push(['Breaker',S.cbOn?S.cb:'off', S.cb==='OPEN'?'warn':'']);
   return t;
 }
 function extra(S){
@@ -239,7 +255,7 @@ function extra(S){
   const row=(k,v,c)=>`<div class="ro ${c||''}" style="margin-bottom:6px"><small>${k}</small><b>${fx(v,0)} · ${fx(100*v/all,1)} %</b></div>`;
   return `<p class="note" style="margin-bottom:8px">Every request that entered since the last reset, by where it ended up. In-flight requests are still in the queue or a worker.</p>
    ${row('Served from the database or cache',T.ok,'ok')}${row('Served from fallback (breaker open)',T.fb,T.fb>0?'warn':'')}
-   ${row('Refused at the door (429)',T.rej,T.rej>0?'warn':'')}${row('Lost: overflow (503)',T.drop,T.drop>0?'bad':'')}${row('Lost: timed out (> 2 s)',T.bad,T.bad>0?'bad':'')}`;
+   ${row('Refused at the door (429)',T.rej,T.rej>0?'warn':'')}${row('Lost: overflow (503)',T.drop,T.drop>0?'bad':'')}${row('Lost: timed out (> 2 s)',T.bad,T.bad>0?'bad':'')}${T.bot>0?`<p class="note">Of the refusals, ${fx(T.urej,0)} were real users caught by the shared bucket. The scraper sent ${fx(T.bot,0)}.</p>`:''}`;
 }
 
 /* ---------- inspector ---------- */
@@ -266,17 +282,19 @@ const CONTROLS=`
   <div class="row" data-step="3"><span class="k">Burst</span><button class="btn" id="cBurst">Send 300 at once</button></div>
   <div class="row" data-step="4"><span class="k">Cache hit</span><input type="range" id="cHit" min="0" max="95" step="5"><output id="oHit"></output></div>
   <div class="row" data-step="4"><span class="k">DB slowdown</span><input type="range" id="cSlow" min="1" max="10" step="1"><output id="oSlow"></output></div>
-  <div class="row" data-step="5"><span class="k">Autoscaler</span><label class="chk"><input type="checkbox" id="cAuto"> auto</label><button class="btn" id="cAdd" aria-label="Add a worker">+1</button><button class="btn" id="cDel" aria-label="Remove a worker">−1</button></div>
-  <div class="row" data-step="6"><span class="k">Rate limit</span><label class="chk"><input type="checkbox" id="cLim"> on</label><input type="range" id="cRef" min="20" max="400" step="10"><output id="oRef"></output></div>
-  <div class="row" data-step="7"><span class="k">Client retry</span><div class="seg" id="cRetry"><button data-v="none">None</button><button data-v="backoff">Backoff</button><button data-v="storm">Immediate ×3</button></div></div>
-  <div class="row" data-step="7"><span class="k">Breaker</span><label class="chk"><input type="checkbox" id="cCB"> CB-1 on</label></div>`;
+  <div class="row" data-step="5"><span class="k">Workers</span><button class="btn" id="cAdd" aria-label="Add a worker">+1 worker</button><button class="btn" id="cDel" aria-label="Remove a worker">−1</button></div>
+  <div class="row" data-step="6"><span class="k">Autoscaler</span><label class="chk"><input type="checkbox" id="cAuto"> AS-1 on</label></div>
+  <div class="row" data-step="7"><span class="k">Rate limit</span><label class="chk"><input type="checkbox" id="cLim"> on</label><input type="range" id="cRef" min="20" max="400" step="10"><output id="oRef"></output></div>
+  <div class="row" data-step="10"><span class="k">Per client</span><label class="chk"><input type="checkbox" id="cPer"> limit each client to 20/s</label></div>
+  <div class="row" data-step="8"><span class="k">Client retry</span><div class="seg" id="cRetry"><button data-v="none">None</button><button data-v="backoff">Backoff</button><button data-v="storm">Immediate ×3</button></div></div>
+  <div class="row" data-step="9"><span class="k">Breaker</span><label class="chk"><input type="checkbox" id="cCB"> CB-1 on</label></div>`;
 function sync(E){
   const S=E.S, $=s=>document.querySelector(s);
   $('#cLam').value=S.lam; $('#oLam').textContent=`${S.lam}/s`;
   $('#cHit').value=Math.round(S.hit*100); $('#oHit').textContent=`${Math.round(S.hit*100)} %`;
   $('#cSlow').value=S.dbSlow; $('#oSlow').textContent=`${S.dbSlow}×`;
   $('#cAuto').checked=S.auto; $('#cLim').checked=S.limOn; $('#cRef').value=S.refill; $('#oRef').textContent=`${S.refill}/s`;
-  $('#cCB').checked=S.cbOn;
+  $('#cCB').checked=S.cbOn; $('#cPer').checked=S.perClient;
   document.querySelectorAll('#cRetry button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===S.retry)));
 }
 function bind(E){
@@ -295,6 +313,7 @@ function bind(E){
   $('#cRef').oninput=e=>{ E.S.refill=+e.target.value; sync(E); };
   $('#cRef').onchange=()=>L(`Rate limit refill ${E.S.refill}/s.`);
   document.querySelectorAll('#cRetry button').forEach(b=>b.onclick=()=>{ E.S.retry=b.dataset.v; sync(E); L(`Clients now retry: ${b.textContent}.`); });
+  $('#cPer').onchange=e=>{ E.S.perClient=e.target.checked; L(`Per-client limit ${E.S.perClient?'on: 20 req/s each':'off'}.`, E.S.perClient?'ok':''); };
   $('#cCB').onchange=e=>{ E.S.touched.cb=true; E.S.cbOn=e.target.checked; L(`Circuit breaker ${E.S.cbOn?'on':'off'}.`); };
 }
 
@@ -320,9 +339,14 @@ const STEPS=[
    try:'At 30 req/s, slide <i>Cache hit</i> from 80 % to 0 % and watch database load. Then set <i>DB slowdown</i> to 6× and see the worker’s capacity fall.',
    check:{q:'The cache hit ratio drops from 90 % to 80 %. What happens to database load?',options:['It drops by 10 %','It rises by 10 %','It doubles','It does not change'],answer:2,
      why:'Misses go from 10 % to 20 % of requests: twice as many reach the database.'}},
-  {title:'Load balancer, pool and autoscaler', tryDone:S=>S.workers>=4&&S.q<5, controls:['cLam','cAuto'], key:['Workers','Utilization','Queue','Latency'], setup:S=>{S.lam=60;S.workers=2;},
-   idea:'To go past one pump, run several in parallel behind a manifold. The <b>load balancer</b> spreads requests across them. The <b>autoscaler</b> is a controller: it watches utilization, boots a worker when it stays above 75 % for 5 s, and retires one when it sits under 30 % for 30 s. A new worker takes <b>20 s</b> to boot.',
-   try:'Jump <i>Arrivals</i> to 200 req/s. Watch the queue fill while workers boot one by one, then drain.',
+  {title:'Load balancer and a worker pool', tryDone:S=>S.workers>=4&&S.r.off>=100&&S.q<5, controls:['cLam','cAdd'], key:['Workers','Capacity','Queue','Latency'], setup:S=>{S.lam=60;S.workers=2;S.auto=false;},
+   idea:'One pump has a ceiling, so run several in parallel behind a manifold. The <b>load balancer</b> spreads requests across the <b>worker pool</b>; capacity adds up, about 40 req/s per worker here. It adds no capacity of its own: it only lets you use more than one pump. Each new worker takes <b>20 s</b> to boot.',
+   try:'Set <i>Arrivals</i> to 120 req/s. The queue fills. Add workers with <i>+1 worker</i> until it drains, and count how many you needed.',
+   check:{q:'Each worker serves about 40 req/s and 130 req/s arrive. What is the fewest workers that keeps up?',options:['3','4','5','13'],answer:1,
+     why:'3 × 40 = 120 is short by 10 req/s, so the queue keeps growing. 4 × 40 = 160 keeps up, with some headroom.',hints:['3 × 40 = 120 req/s: still 10 short every second.',null,'That works, but one fewer also keeps up.','That is 130 ÷ 10. Each worker does 40.']}},
+  {title:'The autoscaler', tryDone:S=>S.seen.scaled&&S.workers>=4&&S.q<5, controls:['cLam','cAuto'], key:['Workers','Utilization','Queue','Latency'], setup:S=>{S.lam=60;S.workers=2;S.auto=true;},
+   idea:'Adding workers by hand works, but someone must be watching. The <b>autoscaler</b> is a controller that watches instead: when utilization stays above 75 % for 5 s it boots a worker, and when it sits under 30 % for 30 s it retires one. Like every controller, it acts on a reading, and it acts late.',
+   try:'Jump <i>Arrivals</i> to 200 req/s and leave it. Watch the queue fill while workers boot one by one, then drain. Then drop to 40 and watch it retire them.',
    check:{q:'The autoscaler reacts within seconds. Why does the queue still fill?',options:['The load balancer sends everything to one worker','New workers take time to boot, so capacity lags demand','The autoscaler only removes workers','The queue is too small'],answer:1,
      why:'Control has delay: the reading has to stay high, then each worker boots for 20 s. During the lag, the queue absorbs the difference.'}},
   {title:'Rate limiter: the token bucket', tryDone:S=>S.tot.rej>100, controls:['cLam','cLim'], key:['429 refused','Queue','Latency','Errors'], setup:S=>{S.lam=60;S.workers=4;},
@@ -330,14 +354,19 @@ const STEPS=[
    try:'Set <i>Arrivals</i> to 250 req/s. The bucket empties, the 429 drain fills, and the queue stays short. Switch the limiter off and compare.',
    check:{q:'The bucket is full at 200 tokens and refills at 120/s. 300 requests arrive at the same instant. What happens?',options:['All 300 pass','200 pass and 100 are refused','120 pass and 180 are refused','None pass until the bucket refills'],answer:1,
      why:'A burst can spend the whole bucket, 200 tokens, but no more. In an instant the refill adds almost nothing.'}},
-  {title:'Timeouts, retries and the circuit breaker', tryDone:S=>S.seen.open&&S.cb==='CLOSED', controls:['cRetry','cCB','cSlow'], key:['Retries','Breaker','DB latency','Errors'], setup:S=>{S.lam=60;S.workers=3;S.retry='backoff';S.cbOn=true;S.refill=300;S.cap=300;S.tokens=300;},
-   idea:'Clients that time out often <b>retry</b>. With exponential backoff and jitter they add a little load. Retrying at once multiplies load exactly when the system is slowest: a <b>feedback loop</b>. The <b>circuit breaker</b> is a valve on the database line: when calls take over 300 ms for 2 s it opens, and workers answer from a fallback without waiting. After 10 s it half-opens to test the database.',
-   try:'Turn CB-1 off, set retry to <i>Immediate ×3</i>, then set <i>DB slowdown</i> to 8× for 20 s and back to 1×. Watch whether it recovers. Reset and repeat with CB-1 on.',
+  {title:'Timeouts and retries', tryDone:S=>S.seen.storm&&S.dbSlow===1, controls:['cRetry','cSlow'], key:['Retries','Errors','Queue','DB latency'], setup:S=>{S.lam=60;S.workers=3;S.retry='backoff';S.refill=300;S.cap=300;S.tokens=300;},
+   idea:'Clients give up after <b>2 s</b>, and many try again. With <b>exponential backoff and jitter</b> the retries are spread out and add a little load. Retrying at once, up to 3 times, turns one failing request into four, exactly when the system is slowest. Failures make load and load makes failures: a <b>feedback loop</b>.',
+   try:'Set retry to <i>Immediate ×3</i>. Set <i>DB slowdown</i> to 8×, wait about 20 s, then put it back to 1×. Does the system recover when the database does? Press Reset and try the same with <i>Backoff</i>.',
    check:{q:'Why do immediate retries make an outage worse?',options:['They use more bandwidth','Each failure comes back as more requests, adding load when capacity is lowest','Retried requests are bigger','They bypass the rate limiter'],answer:1,
-     why:'Failures create load, and load creates failures. Backoff spreads the retries out; a breaker removes the slow part so failures stop.'}},
+     why:'Failures create load, and load creates failures. Backoff spreads the retries out so the system gets room to recover.'}},
+  {title:'The circuit breaker', tryDone:S=>S.seen.open&&S.cb==='CLOSED'&&S.dbSlow===1, controls:['cCB','cSlow'], key:['Breaker','DB latency','Errors','Latency'], setup:S=>{S.lam=60;S.workers=3;S.retry='storm';S.cbOn=true;S.refill=300;S.cap=300;S.tokens=300;},
+   idea:'The <b>circuit breaker</b> is a valve on the database line, driven by a measurement. When calls take over 300 ms for 2 s it <b>opens</b>: workers stop waiting on the database and answer from a <b>fallback</b> (a cached or simpler page). After 10 s it <b>half-opens</b> to let trial calls through, and closes once they are fast again. The impatient clients from the last step are still here.',
+   try:'Set <i>DB slowdown</i> to 8× and watch CB-1 open. Put it back to 1× and watch it half-open, then close.',
+   check:{q:'While the breaker is open, what does a user get?',options:['An error at once','A quick fallback answer, made without the database','The full answer, only slower','Nothing until the database recovers'],answer:1,
+     why:'An open breaker skips the slow part and serves a degraded but fast answer. Workers stay free, the queue never builds, and the retry loop never starts.'}},
   {title:'The whole journey', tryDone:(S,E)=>!!E.scenario&&S.t>90, setup:S=>{S.lam=80;S.workers=3;S.retry='backoff';S.cbOn=false;S.refill=300;S.cap=300;S.tokens=300;},
-   idea:'Every part is in. Run the four scenarios. Each starts from the same healthy plant: 80 req/s, 3 workers, 80 % cache hits, a 300/s limit, clients that back off, and the breaker off unless the scenario turns it on.',
-   try:'Run each scenario at 2× and read the event log afterwards. Look at <i>Where the requests went</i> to compare them.',
+   idea:'Every part is in. Run the scenarios. Each starts from the same healthy plant: 80 req/s, 3 workers, 80 % cache hits, a 300/s limit, clients that back off, and the breaker off unless the scenario turns it on.',
+   try:'Run a scenario at 2× and watch the trend strip. Look at <i>Where the requests went</i> to compare scenarios.',
    check:{q:'In the slow-database scenario the autoscaler adds workers. Why does that barely help?',options:['The workers boot too slowly','The bottleneck is the database: the workers are busy only because they are waiting on it, and more of them just line up more calls','The rate limiter blocks the new workers','The cache stops working'],answer:1,
      why:'Utilization measured busy workers, not useful work. Adding pumps upstream of a choked vessel moves the queue, it does not remove it. Fix or protect the bottleneck.'}},
 ];
@@ -354,6 +383,12 @@ const SCEN=[
   {k:'breaker',title:'Breaker saves the day',sub:'Same hiccup, CB-1 on',
    lesson:'The same 30 s hiccup and the same impatient clients, but CB-1 is on. Two seconds into the slowdown the breaker opens: workers stop waiting on the database and answer from a fallback, so capacity stays high, the queue never builds and nothing times out. It half-opens every 10 s to test, and closes once the database is healthy. Users saw a degraded page for half a minute instead of an outage.',
    start:(S,E)=>{ S.retry='storm'; S.cbOn=true; S.events.push({at:10,fn:(S)=>{S.dbSlow=8;E.note('DB-1 hiccup: calls 8× slower.','warn');E.cfg.sync(E);}},{at:40,fn:(S)=>{S.dbSlow=1;E.note('DB-1 healthy again.','ok');E.cfg.sync(E);}}); }},
+  {k:'scraper',title:'Scraper flood',sub:'Attack: one client, 600 req/s',
+   lesson:'At 10 s a scraper starts hitting the site at 600 req/s from one client. The rate limiter is one shared bucket, so it refuses requests in proportion: the scraper takes most of the 300 tokens a second and most real users get 429 too. Even the 300/s it lets through is more than 3 workers can serve, so the queue fills and the autoscaler boots workers just to serve the scraper. Turn on <b>Per client</b> in the operator station: each client gets its own bucket of 20/s, the scraper is held at the door, and real users get through again. The attack stops at 100 s.',
+   start:(S,E)=>{ S.perClient=false; S.events.push({at:10,fn:(S)=>{S.bot=600;E.note('Scraper starts: 600 req/s from one client.','bad');}},{at:100,fn:(S)=>{S.bot=0;E.note('Scraper stops.','ok');}}); }},
+  {k:'stampede',title:'Cache stampede',sub:'A deploy empties the cache',
+   lesson:'At 10 s a deploy restarts the cache and it comes back empty. Every request misses, and the page behind the misses is an expensive query, so the database gets about three times its normal work all at once. Calls slow, workers wait, the queue fills and requests time out until enough misses have been fetched to warm the cache back up. In practice: warm the cache before taking traffic, let one request fetch a missing key while others wait for it (request coalescing), and stagger expiry times.',
+   start:(S,E)=>{ S.events.push({at:10,fn:(S)=>{S.hit=0;S.warm=.8;S.missCost=3;E.note('Deploy: C-1 restarts empty. Every request misses.','bad');E.cfg.sync(E);}}); }},
 ];
 
 SFS.mount({
@@ -365,7 +400,7 @@ SFS.mount({
   sceneLabel:'A web service drawn as a plant: clients, token-bucket rate limiter, load balancer, queue tank, twelve worker pumps with an autoscaler, cache, circuit breaker and database, with drains for refused and lost requests',
   viewBox:[1200,520], clock:'mmss', clockLabel:'Sim time', simRate:1, dtMax:.05,
   logTitle:'Alarm and event log', extraTitle:'Where the requests went',
-  steps:STEPS, scenarios:SCEN, scenarioStep:8,
+  steps:STEPS, scenarios:SCEN, scenarioStep:10, version:2,
   scene, pipes:PIPES, devices:DEV, controls:CONTROLS,
   reset, step, render, status, tiles, extra, sync, bind,
   hum:S=>S.util, alarm:S=>S.aErr,

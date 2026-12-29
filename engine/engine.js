@@ -105,6 +105,9 @@ function Sound(){
 /* ---------- mount a system ---------- */
 function mount(cfg){
   const N=cfg.steps.length;
+  // a system whose steps change bumps cfg.version; saved progress from an older version is cleared
+  if(cfg.version&&(Progress.all()[cfg.id]||{v:cfg.version}).v!==cfg.version) Progress.clear(cfg.id);
+  const _set=Progress.set.bind(Progress); if(cfg.version) Progress.set=(id,rec)=>_set(id,Object.assign(rec,id===cfg.id?{v:cfg.version}:{}));
   const prog=Progress.get(cfg.id);
   const E={cfg, step:clamp(prog.at||1,1,N), speed:1, anim:0, log:[], sel:null, scenario:null, R:{}, P:{}, S:null};
   const clockFmt=cfg.clock==='ship'?hhmm:mmss;
